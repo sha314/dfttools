@@ -1,8 +1,10 @@
-
-
-
-
+import sys
+import itertools
+from scipy.spatial import Voronoi, HalfspaceIntersection
+from scipy.optimize import linprog
+import plotly.graph_objects as go
 import numpy as np
+from scipy.spatial import Voronoi, voronoi_plot_2d
 
 # KIMI.AI
 def rotate_k_fs(xk, nks, nsym, s, time_reversal, t_rev, nspin,
@@ -381,3 +383,224 @@ def rotate_k_fs(xk, nks, nsym, s, time_reversal, t_rev, nspin,
 #         print(f" # of elements that are not done : {missing}")
 
 #     return equiv, b_low, b_high
+
+
+
+# Free version of Claude wrote initial code and I have checked and restructured it later
+
+def bz_geometry_test_2D(nmax=2, B=np.array([
+                                        [0.3, 0.6],
+                                        [-0.3, 0.2]
+                                    ])
+    ):
+    """
+    if B is identity or None then this method plots everything in square grid
+    """
+
+    points = np.array(list(itertools.product(range(-nmax,  nmax+1), repeat=2)))
+
+    if B:
+        points = points @ B # comment this to get rectangular shape
+
+    origin = int(np.where((points == 0).all(axis=1))[0][0])
+    # Compute Voronoi diagram
+    vor = Voronoi(points)
+
+    # print(vor.ridge_points)
+    # print(vor.ridge_vertices)
+    # Plot diagram
+    fig = voronoi_plot_2d(vor)
+
+    other_pts = []
+    faces = []
+    for (p, q), ridge in zip(vor.ridge_points, vor.ridge_vertices):
+        print(p, q)
+        print(ridge)
+        if origin not in (p, q):
+            continue
+        if -1 in ridge:
+            continue
+        other = q if p == origin else p
+        print(other)
+        n = points[other] / np.linalg.norm(points[other])
+        other_pts.append(points[other])
+        faces.append(vor.vertices[ridge])
+        # break
+    other_pts = np.array(other_pts)
+    plt.scatter(other_pts[:,0], other_pts[:,1], color='green', marker='s')
+    for i in range(len(faces)):
+        plt.plot(faces[i][:,0], faces[i][:,1], label=f"{i}")
+        pass
+    plt.legend()
+    plt.show()
+    pass
+
+
+
+
+def bz_geometry(B, nmax=2):
+    """Return (faces, G_neighbors): list of (N,3) face polygons and the
+    reciprocal lattice vectors G whose bisecting planes bound the BZ."""
+    # Generate 3D grid coordinates (n1,n2,n3)
+    idx = np.array(list(itertools.product(range(-nmax, nmax + 1), repeat=3)))
+    # generate lattice points, n1*b1 + n2*b2 + n3*b3
+    pts = idx @ B
+    # find the origin or gamma point in `idx`, because we want the brillouin zone around gamma
+    origin = int(np.where((idx == 0).all(axis=1))[0][0])
+    # Voronoi builds the cell around every point. but we only want the faces around gamma.
+    vor = Voronoi(pts)
+    faces, Gs = [], []
+    for (p, q), ridge in zip(vor.ridge_points, vor.ridge_vertices):
+        if origin not in (p, q) or -1 in ridge:
+            # The faces of the cell around gamma are the Voronoi “ridges” if involve the origin point.
+            #  which is what the if origin not in (p, q) test keeps.
+            # if -1 in ridge, means that ridge is incomplete, we don't want that
+            continue
+        other = q if p == origin else p
+        pointPvec = pts[other]
+        Gs.append(pointPvec)
+        v = vor.vertices[ridge] # faces around `pointPvec`
+        c = v.mean(axis=0) # average of face vectors. Reference direction for angle calculations
+        # vector n is normal to the surface and e1, e2 are on the surface
+        n = pointPvec / np.linalg.norm(pointPvec)
+        e1 = np.cross(n, [1, 0, 0])
+        if np.linalg.norm(e1) < 1e-6:
+            e1 = np.cross(n, [0, 1, 0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(n, e1)
+        # calculate angles for the faces and sort it by angles
+        ang = np.arctan2((v - c) @ e2, (v - c) @ e1)
+        faces.append(v[np.argsort(ang)])
+    return faces, np.array(Gs)
+
+
+def fold_into_bz(k, B, Gs):
+    """
+    Translate k by reciprocal lattice vectors until it is in the 1st BZ.
+
+    The zone is the set of points k satisfying 
+    k.G <= |G|**2/2 
+    for every neighbor G. 
+    If a point violates one of these, the function subtracts the most-violated G and
+      repeats until the point is inside. This moves b1/2 and similar points onto 
+      the cell actually drawn. 
+      That is why X is plotted at (0.256, 0, 0.060) even if you give (-1/2, 0, 0).
+    
+    """
+    k = np.array(k, float)
+    for _ in range(20):
+        viol = (Gs @ k) - 0.5 * (Gs ** 2).sum(axis=1)
+        if viol.max() <= 1e-9:
+            break
+        j = int(np.argmax(viol))
+        k = k - Gs[j]
+    return k
+
+
+def plane_section(n, d, Gs):
+    """Polygon (M,3) where the plane n.k = d cuts the BZ (n need not be unit)."""
+    n = n / np.linalg.norm(n)
+    e1 = np.cross(n, [0, 1, 0])
+    if np.linalg.norm(e1) < 1e-6:
+        e1 = np.cross(n, [1, 0, 0])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(n, e1)
+    p0 = d * n
+    # constraints in (s,t): (G.e1) s + (G.e2) t <= |G|^2/2 - G.p0
+    Amat = np.c_[Gs @ e1, Gs @ e2]
+    b = 0.5 * (Gs ** 2).sum(axis=1) - Gs @ p0
+    # Chebyshev centre = interior point
+    norms = np.linalg.norm(Amat, axis=1)
+    res = linprog([0, 0, -1], A_ub=np.c_[Amat, norms], b_ub=b,
+                  bounds=[(None, None), (None, None), (0, None)])
+    if not res.success or res.x[2] <= 1e-9:
+        return None
+    hs = HalfspaceIntersection(np.c_[Amat, -b], res.x[:2])
+    st = hs.intersections
+    c = st.mean(axis=0)
+    order = np.argsort(np.arctan2(st[:, 1] - c[1], st[:, 0] - c[0]))
+    st = st[order]
+    return p0 + np.outer(st[:, 0], e1) + np.outer(st[:, 1], e2)
+
+
+# ---- high-symmetry points (folded into the 1st BZ) ----
+def bz_show_kpoints(traces, B, Gs, kpoints):
+    frac = {k: np.array(v) for k, v in kpoints.items()}
+    cart = {k: fold_into_bz(v @ B, B, Gs) for k, v in frac.items()} # folding
+    names = ["\u0393" if k == "G" else k for k in cart]
+    P = np.array(list(cart.values()))
+    hover = [f"{n}<br>frac = {tuple(frac[k])}<br>cart = ({p[0]:.4f}, {p[1]:.4f}, {p[2]:.4f})"
+                for n, k, p in zip(names, cart, P)]
+
+    traces.append(go.Scatter3d(
+        x=P[:, 0], y=P[:, 1], z=P[:, 2], mode="markers+text",
+        marker=dict(size=5, color="crimson"), text=names,
+        textposition="top center", textfont=dict(size=14, color="crimson"),
+        hovertext=hover, hoverinfo="text", name="k-points"))
+
+    return traces
+
+
+# ---- section plane through chosen points ----
+def plot_section_plane(traces, B, Gs, kpoints, plane_points):
+    frac = {k: np.array(v) for k, v in kpoints.items()}
+    k1, k2, k3 = (frac[p] @ B for p in plane_points)   # unfolded Cartesian
+    n = np.cross(k2 - k1, k3 - k1)
+    n /= np.linalg.norm(n)
+    d = n @ k1
+    poly = plane_section(n, d, Gs)
+    if poly is not None:
+        m = len(poly)
+        traces.append(go.Mesh3d(
+            x=poly[:, 0], y=poly[:, 1], z=poly[:, 2],
+            i=[0] * (m - 2), j=list(range(1, m - 1)), k=list(range(2, m)),
+            color="gold", opacity=0.5, name="section plane",
+            hoverinfo="skip"))
+        loop = np.vstack([poly, poly[:1]])
+        traces.append(go.Scatter3d(
+            x=loop[:, 0], y=loop[:, 1], z=loop[:, 2], mode="lines",
+            line=dict(color="darkorange", width=4), hoverinfo="skip",
+            showlegend=False))
+    # Miller index: normal expressed in b-basis  (n = h b1 + k b2 + l b3)
+    hkl = np.linalg.solve(B.T, n)
+    hkl = hkl / np.abs(hkl[np.abs(hkl) > 1e-8]).min()
+    print(f"Plane through {plane_points}:")
+    print(f"  normal (Cartesian) = {n}")
+    print(f"  Miller index (h k l) = {np.round(hkl, 4)}   (sign is arbitrary)")
+    print(f"  offset from Gamma  = {d:.6f}  (Cartesian, along the normal)")
+    return traces
+
+
+def plot_bz(traces, B, Gs, faces):
+    # ---- BZ faces (fan-triangulated Mesh3d) + black edges ----
+    X, Y, Z, I, J, K = [], [], [], [], [], []
+    ex, ey, ez = [], [], []
+    for f in faces:
+        n0 = len(X)
+        X += list(f[:, 0]); Y += list(f[:, 1]); Z += list(f[:, 2])
+        for t in range(1, len(f) - 1):
+            I.append(n0); J.append(n0 + t); K.append(n0 + t + 1)
+        loop = np.vstack([f, f[:1]])
+        ex += list(loop[:, 0]) + [None]
+        ey += list(loop[:, 1]) + [None]
+        ez += list(loop[:, 2]) + [None]
+    traces.append(go.Mesh3d(x=X, y=Y, z=Z, i=I, j=J, k=K, color="royalblue",
+                            opacity=0.15, name="1st BZ", hoverinfo="skip",
+                            flatshading=True))
+    traces.append(go.Scatter3d(x=ex, y=ey, z=ez, mode="lines",
+                                line=dict(color="black", width=3),
+                                name="BZ edges", hoverinfo="skip"))
+
+    # ---- reciprocal axes b1, b2, b3 ----
+    for i, (vec, col) in enumerate(zip(B, ("red", "green", "orange"))):
+        traces.append(go.Scatter3d(
+            x=[0, vec[0]], y=[0, vec[1]], z=[0, vec[2]], mode="lines+text",
+            line=dict(color=col, width=5), text=["", f"b{i+1}"],
+            textposition="top center", name=f"b{i+1}", showlegend=False))
+        traces.append(go.Cone(
+            x=[vec[0]], y=[vec[1]], z=[vec[2]], u=[vec[0]], v=[vec[1]],
+            w=[vec[2]], anchor="tip", sizemode="absolute", sizeref=0.08,
+            showscale=False, colorscale=[[0, col], [1, col]],
+            hoverinfo="skip", showlegend=False))
+        pass
+    return traces
