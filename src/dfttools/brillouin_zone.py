@@ -604,3 +604,103 @@ def plot_bz(traces, B, Gs, faces):
             hoverinfo="skip", showlegend=False))
         pass
     return traces
+
+
+
+def example_1():
+    from dfttools import brillouin_zone
+
+    # For Nb3S4, hexagonal
+    a1 = (1.810546600003950E+001,  0.000000000000000E+000,  0.000000000000000E+000)
+    a2 =(-9.052733000019751E+000,  1.567979350339075E+001,  0.000000000000000E+000)
+    a3 =(0.000000000000000E+000,  0.000000000000000E+000,  6.379715396736600E+000)
+
+    A=np.column_stack([a1, a2, a3]) # so that, columns are the lattice vectors
+    B=np.linalg.inv(A)*np.pi*2
+
+    KPOINTS = {
+        "G": (0.0,  0.0,   0.0),
+        "M": (0.5,  0.0,   0.0),
+        "K": (1/3., 1/3.,  0.0),
+        "A": (0.0,  0.0,   0.5), 
+        "L": (0.5,  0.0,   0.5),
+        "H": (1/3., 1/3., 0.5),
+    }
+
+    PLANE_POINTS = ("G", "M", "K")
+
+    traces = []
+    faces, Gs = brillouin_zone.bz_geometry(B)
+    traces = brillouin_zone.plot_bz(traces, B, Gs, faces)
+    traces = brillouin_zone.bz_show_kpoints(traces, B, Gs, KPOINTS)
+    traces = brillouin_zone.plot_section_plane(traces, B, Gs, KPOINTS, PLANE_POINTS)
+
+    fig = go.Figure(traces)
+    fig.update_layout(
+        width=900,
+        height=700,
+        title="First Brillouin zone",
+        scene=dict(xaxis_title="kx", yaxis_title="ky", zaxis_title="kz",
+                    aspectmode="data"),
+        legend=dict(itemsizing="constant"),
+        margin=dict(l=0, r=0, t=40, b=0),
+    )
+
+
+def example_2():
+    from dfttools import brillouin_zone
+
+    # Monoclinic Nb2Se3
+    a1=[1.228510953619213E+001,  0.000000000000000E+000,  0.000000000000000E+000]
+    a2=[0.000000000000000E+000,  6.489319511964895E+000,  0.000000000000000E+000]
+    a3=[-3.998470977972351E+000,  0.000000000000000E+000,  1.695438145183248E+001]
+
+
+    A=np.column_stack([a1, a2, a3]) # so that, columns are the lattice vectors
+    B=np.linalg.inv(A)*np.pi*2
+
+    KPOINTS = {
+        "G": (0.0, 0.0, 0.0),
+        "Y": (0.0, 0.0, 0.5),
+        "X": (-0.5, 0.0, 0.0),
+        "Z": (0.0, 0.5, 0.0),
+        "A": (-0.5, 0.5, 0.0),
+        "D": (0.0, 0.5, 0.5),
+        "M1": (-0.442366, 0.5, 0.643978),
+        "H1": (-0.442366,  0.000000,  0.643978),
+        # "E": (-0.5, 0.5, 0.5),
+        # "C": (-0.5, 0.0, 0.5),
+    }
+
+    PLANE_POINTS = ("G", "X", "Y")
+    # PLANE_POINTS = ("Z", "D", "M1") # does not work
+
+    # PLANE_POINTS = ("G", "Z", "X")
+    # PLANE_POINTS = ("Y", "D", "M1")
+    # PLANE_POINTS = ("G", "Z", "M1")
+    # PLANE_POINTS = ("G", "Z", "D")
+    # PLANE_POINTS = ("G", "Z", "C")
+
+    # PLANE_POINTS = ("H1", "C", "E")
+
+    PLANE_POINTS = ("A", "E", "C")
+
+    PLANE_POINTS = ("A", "M1", "H1")
+
+
+    traces = []
+    faces, Gs = brillouin_zone.bz_geometry(B)
+    traces = brillouin_zone.plot_bz(traces, B, Gs, faces)
+    traces = brillouin_zone.bz_show_kpoints(traces, B, Gs, KPOINTS)
+    traces = brillouin_zone.plot_section_plane(traces, B, Gs, KPOINTS, PLANE_POINTS)
+
+    fig = go.Figure(traces)
+    fig.update_layout(
+        width=900,
+        height=700,
+        title="First Brillouin zone",
+        scene=dict(xaxis_title="kx", yaxis_title="ky", zaxis_title="kz",
+                    aspectmode="data"),
+        legend=dict(itemsizing="constant"),
+        margin=dict(l=0, r=0, t=40, b=0),
+    )
